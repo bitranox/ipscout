@@ -5,6 +5,12 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 
 ## [Unreleased]
 
+### Fixed
+
+- The internet integration test for `path_mtu` accepts any value up to 65535, the largest
+  IPv4 packet. It refused anything over 9000, so a GitHub runner whose route MTU is 9001 (an
+  EC2-style jumbo-frame network) failed it although `path_mtu` reported the value correctly.
+
 ## [2.5.5] - 2026-11-27
 
 ### Changed

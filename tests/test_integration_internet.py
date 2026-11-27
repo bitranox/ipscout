@@ -149,9 +149,12 @@ def test_the_path_to_a_public_host_reports_a_plausible_mtu() -> None:
 
     if value is None:
         pytest.skip("this platform does not report a path MTU")
-    # Smaller than the minimum any host must carry would be nonsense; larger
-    # than a jumbo frame means something was misread.
-    assert 576 <= value <= 9000, value
+    # Smaller than the minimum any host must carry would be nonsense, and no
+    # IPv4 packet can be larger than its 16-bit total-length field allows.
+    # The upper bound is not a jumbo-frame size: on Linux the value is the
+    # route's MTU, and a GitHub ubuntu runner reported 9001 (the jumbo MTU of
+    # an EC2-style network) while 9000 was the bound here.
+    assert 576 <= value <= 65535, value
 
 
 @pytest.mark.integration
