@@ -7,6 +7,12 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 
 ### Fixed
 
+- The traceback for an unexpected error follows the `--traceback/--no-traceback` flag as click
+  parses it, the last one winning. `main()` used to scan the raw arguments for `--no-traceback`,
+  so `--no-traceback --traceback ...` hid the traceback and an option value spelled
+  `--no-traceback` turned it off. The output flags (`--json`, `-j`, `--json-bare`) are still read
+  from the raw arguments, so an error raised before click has parsed them keeps the shape asked
+  for. `main()` now also restores the traceback setting of `lib_cli_exit_tools` when it returns.
 - The internet integration test for `path_mtu` accepts any value up to 65535, the largest
   IPv4 packet. It refused anything over 9000, so a GitHub runner whose route MTU is 9001 (an
   EC2-style jumbo-frame network) failed it although `path_mtu` reported the value correctly.

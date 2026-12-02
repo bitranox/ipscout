@@ -125,10 +125,12 @@ __all__ = [
 CLICK_CONTEXT_SETTINGS = {"help_option_names": ["-h", "--help"]}
 
 #: The spellings of the root command's output and traceback flags. main() looks
-#: for them in the raw argv before Click parses it, so an error escaping before
-#: any context exists still honours them; the option declarations and that
-#: lookup must therefore name the same strings, and a renamed flag that only one
-#: side learned of would silently report errors in the wrong shape.
+#: for the output flags in the raw argv before Click parses it, so an error
+#: escaping before any context exists still comes out in the shape asked for;
+#: the option declarations and that lookup must therefore name the same strings,
+#: and a renamed flag that only one side learned of would silently report
+#: errors in the wrong shape. The traceback flags are only declared: Click's
+#: own parse decides them, in the root command.
 _JSON_FLAG = "--json"
 _JSON_SHORT_FLAG = "-j"
 _JSON_BARE_FLAG = "--json-bare"
@@ -472,12 +474,9 @@ def _family(*, ipv4: bool, ipv6: bool) -> AddressFamily | None:
 )
 @option(_JSON_FLAG, _JSON_SHORT_FLAG, "json_output", is_flag=True, default=False, help="Emit a JSON envelope: {ok, command, data, error, skipped}.")
 @option(_JSON_BARE_FLAG, "json_bare", is_flag=True, default=False, help="Emit the JSON payload at top level, without the envelope.")
-# The traceback setting is read from argv by main(), because the exception it
-# governs can escape before this command runs; Click only has to accept the
-# flag, so its value is not handed to the command at all.
-@option(f"{_TRACEBACK_FLAG}/{_NO_TRACEBACK_FLAG}", is_flag=True, default=True, expose_value=False, help="Show a full Python traceback on unexpected errors.")
+@option(f"{_TRACEBACK_FLAG}/{_NO_TRACEBACK_FLAG}", is_flag=True, default=True, help="Show a full Python traceback on unexpected errors.")
 @click.pass_context
-def cli(ctx: click.Context, *, json_output: bool, json_bare: bool) -> None:
+def cli(ctx: click.Context, *, json_output: bool, json_bare: bool, traceback: bool) -> None:
     """Probe reachability and inspect the local network, without admin rights.
 
     Examples:
@@ -493,7 +492,12 @@ def cli(ctx: click.Context, *, json_output: bool, json_bare: bool) -> None:
 
     # The two flags stay on the command line, where they are the documented
     # surface; inside, they become the one mode that every renderer reads.
-    ctx.obj = CliContext(output=OutputMode.from_flags(json_output=json_output, json_bare=json_bare))
+    output = OutputMode.from_flags(json_output=json_output, json_bare=json_bare)
+    ctx.obj = CliContext(output=output)
+    # Click's parse decides the traceback, the last of --traceback/--no-traceback
+    # winning; a raw argv scan would also read an option's value. Until this
+    # runs, main()'s default (on in human output) applies.
+    lib_cli_exit_tools.config.traceback = traceback and output is OutputMode.HUMAN
     if ctx.invoked_subcommand is None:
         click.echo(ctx.get_help())
 
@@ -1335,16 +1339,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     # a stream the caller is parsing as JSON. Both shapes count, or bare mode
     # would be the one shape whose failures are not machine-readable.
     output = OutputMode.from_argv(argv_list)
-    show_traceback = _NO_TRACEBACK_FLAG not in argv_list
 
-    lib_cli_exit_tools.config.traceback = show_traceback and output is OutputMode.HUMAN
-
-    return lib_cli_exit_tools.run_cli(
-        cli,
-        argv_list,
-        prog_name=__init__conf__.shell_command,
-        exception_handler=_exception_handler(output),
-    )
+    # The traceback is not read from argv: the root command records the flag as
+    # Click parsed it. Until then tracebacks are on in human output; the
+    # configuration is restored when the run ends.
+    with lib_cli_exit_tools.config_overrides(traceback=output is OutputMode.HUMAN):
+        return lib_cli_exit_tools.run_cli(
+            cli,
+            argv_list,
+            prog_name=__init__conf__.shell_command,
+            exception_handler=_exception_handler(output),
+        )
 
 
 def _exception_handler(output: OutputMode) -> Callable[[BaseException], int]:

@@ -14,6 +14,7 @@ import threading
 from typing import Any
 
 import pytest
+import rich_click as click
 from capture_support import capture_interface
 from click import UsageError
 from click.testing import CliRunner
@@ -23,6 +24,7 @@ import ipscout
 from ipscout import cli as cli_module
 from ipscout.cli import EXIT_ERROR, EXIT_NOT_REACHED, EXIT_OK, CliContext, OutputMode, cli, main
 from ipscout.snmpber import OCTET_STRING
+from ipscout.typed_click import option
 
 pytestmark = pytest.mark.os_agnostic
 
@@ -280,6 +282,46 @@ def test_a_malformed_invocation_exits_with_the_error_code() -> None:
         network_without_scan = main(["find-ip", "--network", "10.0.0.0/8", "aa:bb:cc:dd:ee:ff"])
 
     assert (both_families, both_shapes, network_without_scan) == (EXIT_ERROR, EXIT_ERROR, EXIT_ERROR)
+
+
+@pytest.fixture
+def labelled_crash(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Register a test-only ``labelled-crash`` command: a ``--label`` value, then an unexpected error."""
+
+    @click.command("labelled-crash")
+    @option("--label", default="none")
+    def labelled_crash_command(label: str) -> None:
+        raise RuntimeError(f"crashed with label {label}")
+
+    monkeypatch.setitem(cli.commands, "labelled-crash", labelled_crash_command)
+
+
+@pytest.mark.usefixtures("labelled_crash")
+@pytest.mark.parametrize(
+    ("flags", "shows_traceback"),
+    [(("--no-traceback", "--traceback"), True), (("--traceback", "--no-traceback"), False)],
+)
+def test_the_last_traceback_flag_decides_as_click_parses_it(*, flags: tuple[str, ...], shows_traceback: bool, capsys: pytest.CaptureFixture[str]) -> None:
+    # The traceback setting is click's parse of the flag, the last one winning;
+    # only the output flags are still read from the raw argv.
+    code = main([*flags, "labelled-crash"])
+
+    captured = capsys.readouterr()
+    output = captured.out + captured.err
+    assert code != EXIT_OK
+    assert ("Traceback" in output) is shows_traceback
+    assert "crashed with label none" in output
+
+
+@pytest.mark.usefixtures("labelled_crash")
+def test_an_option_value_spelled_no_traceback_keeps_the_traceback(capsys: pytest.CaptureFixture[str]) -> None:
+    code = main(["labelled-crash", "--label", "--no-traceback"])
+
+    captured = capsys.readouterr()
+    output = captured.out + captured.err
+    assert code != EXIT_OK
+    assert "crashed with label --no-traceback" in output
+    assert "Traceback" in output
 
 
 def test_a_human_failure_does_not_name_a_python_class(runner: CliRunner) -> None:
