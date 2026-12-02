@@ -5,6 +5,8 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 
 ## [Unreleased]
 
+## [2.5.6] - 2026-12-02
+
 ### Fixed
 
 - The traceback for an unexpected error follows the `--traceback/--no-traceback` flag as click
