@@ -144,7 +144,7 @@ def test_a_timeout_is_never_cut_short_whenever_the_probe_starts() -> None:
     with ThreadPoolExecutor(4) as pool:
         elapsed = sorted(pool.map(timed, range(4)))
 
-    assert 1.0 <= elapsed[0] and elapsed[-1] < 3.0, elapsed
+    assert elapsed[0] >= 1.0 and elapsed[-1] < 3.0, elapsed
 
 
 def test_an_unresolvable_name_raises_instead_of_reading_as_down() -> None:

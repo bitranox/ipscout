@@ -57,7 +57,15 @@ from .resolve import split_zone, zone_index
 if TYPE_CHECKING:
     from types import TracebackType
 
-__all__ = ["AsyncWindowsEchoTransport", "WindowsEchoTransport", "api_destination", "api_timeout_ms", "echo_outcome", "ipv6_destination", "windows_icmp_available"]
+__all__ = [
+    "AsyncWindowsEchoTransport",
+    "WindowsEchoTransport",
+    "api_destination",
+    "api_timeout_ms",
+    "echo_outcome",
+    "ipv6_destination",
+    "windows_icmp_available",
+]
 
 #: Threads serving the async variant. Bounded, because each in-flight probe
 #: occupies one for the duration of its timeout.
@@ -333,7 +341,9 @@ class WindowsEchoTransport:
         status = winapi.IpStatus.parse(int(reply.Status))
         return echo_outcome(status, elapsed_ms=elapsed_ms, api_rtt_ms=int(reply.RoundTripTime), source=source, timeout_ms=timeout_ms)
 
-    def _probe_v6(self, payload: bytes, wait_ms: int, ttl: int | None, destination: winapi.SOCKADDR_IN6, *, timeout_ms: int) -> EchoResult:  # pragma: no cover - Windows only
+    def _probe_v6(
+        self, payload: bytes, wait_ms: int, ttl: int | None, destination: winapi.SOCKADDR_IN6, *, timeout_ms: int
+    ) -> EchoResult:  # pragma: no cover - Windows only
         """Issue an IPv6 echo through ``Icmp6SendEcho2``."""
 
         request = ctypes.create_string_buffer(payload, len(payload))
