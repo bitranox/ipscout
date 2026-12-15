@@ -5,6 +5,8 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 
 ## [Unreleased]
 
+## [2.5.7] - 2026-12-15
+
 ### Fixed
 
 - On Windows a ping no longer gives up before its timeout. `IcmpSendEcho` expires requests on a timer
