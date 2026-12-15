@@ -451,6 +451,12 @@ need no privilege.
 integration. `aping` behaves identically there, but a sweep of thousands is bounded by a thread pool
 rather than running on one socket on one thread as it does on Linux and macOS.
 
+**A silent host costs a little more than the timeout on Windows.** `IcmpSendEcho` expires requests
+on a timer of about 500 ms, so a 1000 ms wait started at a random moment gave up after 613 to 982 ms
+and lost replies that came in time. ipscout gives the call 500 ms more and counts a reply later than
+your timeout as no answer: a probe never ends before its timeout, and an unanswered one takes up to
+about 500 ms longer than it.
+
 **On a host with unprivileged ICMP disabled, ipscout raises.** Some CI runners and hardened Linux
 boxes lock `net.ipv4.ping_group_range`. ipscout tries a raw socket second, and if that also fails it
 raises `IPScoutPermissionError` whose message lists the three fixes: set

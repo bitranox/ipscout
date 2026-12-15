@@ -11,8 +11,9 @@ Contents:
     ipv6_destination: The ``SOCKADDR_IN6`` an IPv6 echo is sent to.
     api_destination: The destination in the form the echo call takes.
     echo_outcome: An ``IP_STATUS`` plus timings, as a transport result.
+    api_timeout_ms: The wait handed to the echo call for a caller's timeout.
 
-Two honest limitations, stated rather than hidden:
+Three honest limitations, stated rather than hidden:
 
     **The async transport is not natively asynchronous.** ``IcmpSendEcho`` is a
     blocking C call with no asyncio integration, so the async variant runs it
@@ -24,6 +25,12 @@ Two honest limitations, stated rather than hidden:
     than 1 ms reads as 0. This module therefore measures with
     ``time.perf_counter`` around the call and uses the API's own value only as
     a fallback, so loopback and LAN timings stay meaningful.
+
+    **The API's timeout is coarse.** It expires a request on a timer of about
+    500 ms, so a call started at a random moment gave up up to about 400 ms
+    early. The call is given 500 ms more than the caller's timeout and a reply
+    later than that timeout counts as no answer, so no reply that arrives in
+    time is lost; a silent host costs up to about 500 ms beyond the timeout.
 
 Note:
     Reply matching does not need the payload token here. Unlike a shared ICMP
@@ -50,11 +57,37 @@ from .resolve import split_zone, zone_index
 if TYPE_CHECKING:
     from types import TracebackType
 
-__all__ = ["AsyncWindowsEchoTransport", "WindowsEchoTransport", "api_destination", "echo_outcome", "ipv6_destination", "windows_icmp_available"]
+__all__ = ["AsyncWindowsEchoTransport", "WindowsEchoTransport", "api_destination", "api_timeout_ms", "echo_outcome", "ipv6_destination", "windows_icmp_available"]
 
 #: Threads serving the async variant. Bounded, because each in-flight probe
 #: occupies one for the duration of its timeout.
 _MAX_WORKERS = 32
+
+#: Milliseconds added to the wait the echo call is given. IcmpSendEcho expires a
+#: request on a coarse timer of about 500 ms, not at its timeout: started at a random
+#: moment, a 1000 ms wait gave up after 613-982 ms, so a reply that arrived in time was
+#: reported lost. With this much more it never gives up before the caller's timeout;
+#: a reply after that timeout is then counted as late (see echo_outcome).
+_API_TIMER_SLACK_MS = 500
+
+
+def api_timeout_ms(timeout: float) -> int:
+    """Return the wait in milliseconds handed to the echo call for ``timeout`` seconds.
+
+    Args:
+        timeout: The caller's timeout in seconds.
+
+    Returns:
+        The timeout in whole milliseconds, at least 1 so a small value is never
+        rounded down to "no wait at all", plus the API's timer slack.
+
+    Examples:
+        >>> api_timeout_ms(1.0)
+        1500
+
+    """
+
+    return max(1, int(timeout * 1000)) + _API_TIMER_SLACK_MS
 
 
 def windows_icmp_available() -> bool:
@@ -139,7 +172,7 @@ def api_destination(address: str, family: AddressFamily) -> int | winapi.SOCKADD
     return winapi.packed_to_ipv4(require_address(address, family).packed)
 
 
-def echo_outcome(status: winapi.IpStatus | None, *, elapsed_ms: float, api_rtt_ms: int, source: str) -> EchoResult:
+def echo_outcome(status: winapi.IpStatus | None, *, elapsed_ms: float, api_rtt_ms: int, source: str, timeout_ms: int | None = None) -> EchoResult:
     """Turn a decoded ``IP_STATUS`` plus timings into a transport-level result.
 
     Prefers the measured elapsed time over the API's own figure, which is
@@ -151,11 +184,13 @@ def echo_outcome(status: winapi.IpStatus | None, *, elapsed_ms: float, api_rtt_m
         elapsed_ms: Wall time measured around the call.
         api_rtt_ms: The round-trip time the API reported.
         source: The address the reply came from.
+        timeout_ms: The caller's timeout in milliseconds; a reply that took
+            longer counts as no answer. ``None`` applies no limit.
 
     Returns:
         An answered result for ``SUCCESS``, an expired-hop result for
         ``TTL_EXPIRED_TRANSIT``, and an unanswered one for every other status,
-        an unlisted code included.
+        an unlisted code included, and for a reply later than ``timeout_ms``.
 
     Examples:
         >>> echo_outcome(winapi.IpStatus.SUCCESS, elapsed_ms=1.5, api_rtt_ms=1, source="192.0.2.1").rtt_ms
@@ -166,6 +201,8 @@ def echo_outcome(status: winapi.IpStatus | None, *, elapsed_ms: float, api_rtt_m
     """
 
     measured = elapsed_ms if elapsed_ms > 0 else float(api_rtt_ms)
+    if timeout_ms is not None and measured > timeout_ms:
+        return EchoResult()
     if status is winapi.IpStatus.SUCCESS:
         return EchoResult(rtt_ms=measured, source=source)
     if status is winapi.IpStatus.TTL_EXPIRED_TRANSIT:
@@ -243,9 +280,9 @@ class WindowsEchoTransport:
         Args:
             sequence: Sequence number, carried in the payload token for parity
                 with the POSIX backend. The API does its own correlation.
-            timeout: Seconds to wait, converted to the whole milliseconds the
-                API accepts, with a floor of 1 ms so a small value is never
-                rounded down to "no wait at all".
+            timeout: Seconds to wait. The API is given more (see
+                :func:`api_timeout_ms`), since its timer is coarse; a reply
+                later than ``timeout`` counts as no answer.
             ttl: Hop limit, or ``None`` for the system default.
 
         Returns:
@@ -261,13 +298,14 @@ class WindowsEchoTransport:
         ).datagram
         payload = datagram[packet.HEADER_SIZE :]
         timeout_ms = max(1, int(timeout * 1000))
+        wait_ms = api_timeout_ms(timeout)
         # Dispatched on the destination's type, which api_destination chose by
         # family, so the type checker sees each call get the form it takes.
         if isinstance(self._destination, winapi.SOCKADDR_IN6):  # pragma: no cover - Windows only
-            return self._probe_v6(payload, timeout_ms, ttl, self._destination)
-        return self._probe_v4(payload, timeout_ms, ttl, self._destination)  # pragma: no cover - Windows only
+            return self._probe_v6(payload, wait_ms, ttl, self._destination, timeout_ms=timeout_ms)
+        return self._probe_v4(payload, wait_ms, ttl, self._destination, timeout_ms=timeout_ms)  # pragma: no cover - Windows only
 
-    def _probe_v4(self, payload: bytes, timeout_ms: int, ttl: int | None, destination: int) -> EchoResult:  # pragma: no cover - Windows only
+    def _probe_v4(self, payload: bytes, wait_ms: int, ttl: int | None, destination: int, *, timeout_ms: int) -> EchoResult:  # pragma: no cover - Windows only
         """Issue an IPv4 echo through ``IcmpSendEcho``."""
 
         request = ctypes.create_string_buffer(payload, len(payload))
@@ -284,7 +322,7 @@ class WindowsEchoTransport:
             ctypes.byref(options),
             ctypes.cast(reply_buffer, ctypes.c_void_p),
             ctypes.c_uint32(reply_size),
-            ctypes.c_uint32(timeout_ms),
+            ctypes.c_uint32(wait_ms),
         )
         elapsed_ms = (time.perf_counter() - started) * 1000.0
         if not replies:
@@ -293,9 +331,9 @@ class WindowsEchoTransport:
         reply = ctypes.cast(reply_buffer, ctypes.POINTER(winapi.ICMP_ECHO_REPLY)).contents
         source = winapi.ipv4_to_string(reply.Address)
         status = winapi.IpStatus.parse(int(reply.Status))
-        return echo_outcome(status, elapsed_ms=elapsed_ms, api_rtt_ms=int(reply.RoundTripTime), source=source)
+        return echo_outcome(status, elapsed_ms=elapsed_ms, api_rtt_ms=int(reply.RoundTripTime), source=source, timeout_ms=timeout_ms)
 
-    def _probe_v6(self, payload: bytes, timeout_ms: int, ttl: int | None, destination: winapi.SOCKADDR_IN6) -> EchoResult:  # pragma: no cover - Windows only
+    def _probe_v6(self, payload: bytes, wait_ms: int, ttl: int | None, destination: winapi.SOCKADDR_IN6, *, timeout_ms: int) -> EchoResult:  # pragma: no cover - Windows only
         """Issue an IPv6 echo through ``Icmp6SendEcho2``."""
 
         request = ctypes.create_string_buffer(payload, len(payload))
@@ -318,7 +356,7 @@ class WindowsEchoTransport:
             ctypes.byref(options),
             ctypes.cast(reply_buffer, ctypes.c_void_p),
             ctypes.c_uint32(reply_size),
-            ctypes.c_uint32(timeout_ms),
+            ctypes.c_uint32(wait_ms),
         )
         elapsed_ms = (time.perf_counter() - started) * 1000.0
         if not replies:
@@ -327,7 +365,7 @@ class WindowsEchoTransport:
         reply = ctypes.cast(reply_buffer, ctypes.POINTER(winapi.ICMPV6_ECHO_REPLY)).contents
         source = winapi.ipv6_words_to_string(reply.Address.sin6_addr)
         status = winapi.IpStatus.parse(int(reply.Status))
-        return echo_outcome(status, elapsed_ms=elapsed_ms, api_rtt_ms=int(reply.RoundTripTime), source=source)
+        return echo_outcome(status, elapsed_ms=elapsed_ms, api_rtt_ms=int(reply.RoundTripTime), source=source, timeout_ms=timeout_ms)
 
     def close(self) -> None:
         """Release the ICMP handle."""

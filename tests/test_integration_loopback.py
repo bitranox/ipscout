@@ -126,6 +126,27 @@ def test_a_timeout_is_honoured_rather_than_hanging() -> None:
     assert 0.9 <= elapsed < 3.0
 
 
+def test_a_timeout_is_never_cut_short_whenever_the_probe_starts() -> None:
+    # Windows' IcmpSendEcho expires requests on a coarse (about 500 ms) timer, so a call
+    # started at a random moment gave up after 613-982 ms of a 1000 ms timeout (12 of 12
+    # starts early). Four concurrent probes, so a run that happens to start in step with
+    # that timer still has to hold the timeout for all of them.
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+
+    _require_icmp()
+
+    def timed(_: int) -> float:
+        started = time.perf_counter()
+        ipscout.ping(NEVER_ANSWERS, 1, timeout=1.0, interval=0)
+        return time.perf_counter() - started
+
+    with ThreadPoolExecutor(4) as pool:
+        elapsed = sorted(pool.map(timed, range(4)))
+
+    assert 1.0 <= elapsed[0] and elapsed[-1] < 3.0, elapsed
+
+
 def test_an_unresolvable_name_raises_instead_of_reading_as_down() -> None:
     with pytest.raises(IPScoutResolutionError):
         ipscout.ping(NEVER_RESOLVES)

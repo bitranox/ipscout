@@ -15,7 +15,7 @@ import pytest
 
 from ipscout import interfaces_windows, neighbours_windows, routes_windows, winapi
 from ipscout.models import DEFAULT_TIMEOUT, AddressFamily
-from ipscout.transport_windows import echo_outcome
+from ipscout.transport_windows import api_timeout_ms, echo_outcome
 
 #: The IP_STATUS numbers as ipexport.h defines them, written out independently
 #: of the enum so a renumbered member is caught.
@@ -84,6 +84,23 @@ def test_an_expired_hop_is_reported_with_the_router() -> None:
 @pytest.mark.os_agnostic
 def test_an_unreachable_status_is_no_answer() -> None:
     assert echo_outcome(winapi.IpStatus.DEST_HOST_UNREACHABLE, elapsed_ms=1.0, api_rtt_ms=1, source="192.0.2.1").answered is False
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize("status", [winapi.IpStatus.SUCCESS, winapi.IpStatus.TTL_EXPIRED_TRANSIT])
+def test_an_answer_that_came_after_the_timeout_is_no_answer(status: winapi.IpStatus) -> None:
+    # The API is given more time than asked for (its timer is coarse), so an answer can
+    # arrive after the caller's timeout; it counts as late, like on POSIX.
+    late = echo_outcome(status, elapsed_ms=1000.5, api_rtt_ms=1000, source="192.0.2.1", timeout_ms=1000)
+    in_time = echo_outcome(status, elapsed_ms=1000.0, api_rtt_ms=1000, source="192.0.2.1", timeout_ms=1000)
+
+    assert (late.answered, late.ttl_expired, in_time.rtt_ms) == (False, False, 1000.0)
+
+
+@pytest.mark.os_agnostic
+@pytest.mark.parametrize(("timeout", "expected"), [(1.0, 1500), (3.0, 3500), (0.0001, 501)])
+def test_the_api_gets_its_timer_slack_beyond_the_callers_timeout(timeout: float, expected: int) -> None:
+    assert api_timeout_ms(timeout) == expected
 
 
 # --------------------------------------------------------------------------

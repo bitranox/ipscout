@@ -5,6 +5,14 @@ the [Keep a Changelog](https://keepachangelog.com/) format.
 
 ## [Unreleased]
 
+### Fixed
+
+- On Windows a ping no longer gives up before its timeout. `IcmpSendEcho` expires requests on a timer
+  of about 500 ms, so a 1000 ms timeout started at a random moment ended after 613 to 982 ms and a
+  reply that arrived in time was reported lost. The call is now given 500 ms more, and a reply later
+  than the timeout counts as no answer; an unanswered probe takes up to about 500 ms longer than its
+  timeout.
+
 ## [2.5.6] - 2026-12-02
 
 ### Fixed

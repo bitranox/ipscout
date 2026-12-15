@@ -214,6 +214,11 @@ tests, would show the gap without it.
 zero. `transport_windows.py` measures with `time.perf_counter` around the call and uses the API's
 own value only as a fallback, which keeps loopback and LAN timings meaningful.
 
+Its timeout is coarse as well: the API expires a request on a timer of about 500 ms, so a call
+started at a random moment gave up up to about 400 ms early and reported a reply that came in time
+as lost. `api_timeout_ms` gives the call 500 ms more than the caller's timeout, and `echo_outcome`
+counts a reply later than that timeout as no answer.
+
 ---
 
 ## Modules
